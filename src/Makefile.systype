@@ -6,10 +6,11 @@
 #
 #############
 
+SYSTYPE="Ubuntu_Kokkos_CPU" # Intel laptop with no discrete GPU
 #SYSTYPE="github-ubuntu"
 #SYSTYPE="Frontera"
 #SYSTYPE="MacBookCellar"
-SYSTYPE="MacBookCellar_Kokkos"
+#SYSTYPE="MacBookCellar_Kokkos"
 #SYSTYPE="Vista"
 #SYSTYPE="Expanse"
 #SYSTYPE="CaltechHPC"

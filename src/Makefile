@@ -1045,6 +1045,53 @@ OPT     += -DCHIMES_USE_DOUBLE_PRECISION
 endif
 
 #----------------------------
+# For testing on Ubuntu or other Debian-based systems using Kokkos with the OpenMP backend (no GPU). 
+# Use Kokkos 4.x if compiling with the C++17 standard; versions 5.x require C++20.
+# This assumes Kokkos is installed in /opt/kokkos/openmpi.
+ifeq ($(SYSTYPE),"Ubuntu_Kokkos_CPU")
+CC       =  mpicc
+CXX      =  mpicxx -std=c++17
+FC       =  mpifort
+OPTIMIZE = -g -fcommon -O1 -funroll-loops -finline-functions -funswitch-loops -fpredictive-commoning -fgcse-after-reload -fipa-cp-clone  ## optimizations for gcc compilers (1/2)
+OPTIMIZE += -ftree-loop-distribute-patterns -fvect-cost-model -ftree-partial-pre   ## optimizations for gcc compilers (2/2)
+OPTIMIZE += -Wall -Wno-unused-variable -Wno-unused-but-set-variable # compiler warnings
+## OpenMP is required for Kokkos OpenMP backend
+OPTIMIZE += -fopenmp
+## Kokkos paths 
+KOKKOS_PATH     = /opt/kokkos/openmpi
+KOKKOS_INCL     = -I$(KOKKOS_PATH)/include
+KOKKOS_LDFLAGS  = -L$(KOKKOS_PATH)/lib 
+KOKKOS_LIBS     = -lkokkoscore -lkokkoscontainers
+
+## GPU TU files: same compiler, just add Kokkos includes
+export NVCC_WRAPPER_DEFAULT_COMPILER = mpicxx
+GPU_CXX    = mpicxx -std=c++17
+GPU_CFLAGS = $(KOKKOS_INCL)
+GPU_LDFLAGS = $(KOKKOS_LDFLAGS)
+
+ifeq (CHIMES,$(findstring CHIMES,$(CONFIGVARS)))
+CXX     = mpic++
+CHIMESINCL = -I/usr/include/sundials
+CHIMESLIBS = -L/usr/lib -lsundials_cvode -lsundials_nvecserial
+endif
+ifeq (OPENMP,$(findstring OPENMP,$(CONFIGVARS)))
+OPTIMIZE += -fopenmp # openmp required compiler flags
+endif
+MKL_INCL = #
+MKL_LIBS = #
+GSL_INCL = -I/usr/include/gsl
+GSL_LIBS = -L/usr/lib/x86_64-linux-gnu -lgsl -lgslcblas -lm
+FFTW_INCL= -I/usr/include
+FFTW_LIBS= -L/usr/lib
+HDF5INCL = -I/usr/include/hdf5/openmpi -DH5_USE_16_API
+HDF5LIB  = -L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -lhdf5 -lz
+MPICHLIB = #
+OPT     += -DCHIMES_USE_DOUBLE_PRECISION
+## to get required packages: sudo apt install libhdf5-openmpi-dev libopenmpi-dev
+endif
+
+
+#----------------------------
 # Should work on any Flatiron institute linux cluster environment: rusty, popeye and linux workstations
 ifeq ($(SYSTYPE),"RUSTY")
 CC       =   mpicc
