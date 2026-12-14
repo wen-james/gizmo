@@ -106,11 +106,16 @@ void SinkSwkSpec::apply_active_writeback(const neighbor_loop_args& args,
 void SinkSwkSpec::populate_device_context(const neighbor_loop_args& args,
                                            DeviceContext& ctx)
 {
-
+    ctx.motion_targets = gx_motion_target_view();
     Aux *aux = nlr_aux<SinkSwkSpec>(args);
     const int N = args.num_active;
     if(N <= 0) {
         ctx.per_active_local = nullptr;
+        return;
+    }
+    if(ctx.host_only) {
+        /* Mode B host path: read host_locals directly with zero UVM alloc/cudaFree. */
+        ctx.per_active_local = aux->host_locals;
         return;
     }
     SinkSwallowLocalIn *uvm = (SinkSwallowLocalIn *)
@@ -134,8 +139,10 @@ void SinkSwkSpec::cleanup_device_context(const neighbor_loop_args& /*args*/,
                                           DeviceContext& ctx)
 {
     if(ctx.per_active_local) {
-        Kokkos::kokkos_free<GIZMO_KOKKOS_SHARED_SPACE>(
-            const_cast<SinkSwallowLocalIn *>(ctx.per_active_local));
+        if(!ctx.host_only) {
+            Kokkos::kokkos_free<GIZMO_KOKKOS_SHARED_SPACE>(
+                const_cast<SinkSwallowLocalIn *>(ctx.per_active_local));
+        }
         ctx.per_active_local = nullptr;
     }
 }
@@ -357,6 +364,7 @@ static void apply_fn(void *vctx, const void *in_delta)
     int idx = d->home_index;
     P[idx].Mass += d->dMass;
     if(P[idx].Mass < 0 || P[idx].Mass != P[idx].Mass) P[idx].Mass = 0;
+    host_walk_shadow_update_particle(idx);
     for(int k = 0; k < 3; k++) {
         P[idx].Vel[k] += d->dVel[k];
         P[idx].dp[k]  += d->ddp[k];
