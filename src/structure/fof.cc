@@ -1662,11 +1662,15 @@ void fof_make_sink_particles(void)
 #ifdef SINK_INCREASE_DYNAMIC_MASS
         P[import_indices[n]].Mass *= SINK_INCREASE_DYNAMIC_MASS;
 #endif
+        host_walk_shadow_update_particle(import_indices[n]);
 #ifdef SINK_ALPHADISK_ACCRETION
         P[import_indices[n]].Sink_Mass_Reservoir = All.SeedReservoirMass;
 #endif
 #ifdef SINK_WIND_SPAWN
         P[import_indices[n]].unspawned_wind_mass = 0;
+#ifdef GALSF_FB_MECHANICAL_SNE_SPAWN
+        P[import_indices[n]].unspawned_snia_mass = 0;
+#endif
 #ifdef SINGLE_STAR_FB_JETS
         P[import_indices[n]].unspawned_jet_mass = 0; /* slots are reused, so zeroing at allocation is not enough */
 #endif
@@ -2256,7 +2260,8 @@ void read_fof(int num)
 		{
 		  if(ThisTask == 0)
 		    printf("number of files in group catalogues needs to match MPI-Tasks\n");
-		  endrun(0);
+		  fclose(fd);
+		  endrun(11832); goto fof_readback_turn_drain;
 		}
 
 	      if(ThisTask == 0)
