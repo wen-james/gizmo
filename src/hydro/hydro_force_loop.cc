@@ -9,11 +9,11 @@
  *
  * Owns:
  *   - GHOST_WRITEBACK_BUNDLE(hydro_force) manifest (PARTICLE_MAX(wakeup) +
- *     MFV GAS_ADD(dMass))
+ *     MFV GAS_ADD(dMass) + METALS_EXACT_PAIRWISE_EXCHANGE GAS_ADD_ARRAY(Dyield))
  *   - DeviceContext extension lifecycle (UVM int[TIMEBINS] for
  *     TimeBinActive, UVM int for need_wakeup)
  *   - Ghost lifecycle (ghost_writeback_begin pre-zeros ghost-region
- *     wakeup + MFV dMass before bundle snapshot; ghost_writeback_end
+ *     wakeup + MFV dMass (+ METALS_EXACT_PAIRWISE_EXCHANGE Dyield) before bundle snapshot; ghost_writeback_end
  *     calls bundle's reverse-comm; ghost_write_detector_begin/end forward
  *     to the mesh helpers)
  *   - apply_active_writeback (the body from the retired out2particle_hydra
@@ -83,6 +83,9 @@ GHOST_WRITEBACK_BUNDLE_BEGIN(hydro_force)
     GHOST_WRITEBACK_PARTICLE_MAX(wakeup)
 #ifdef HYDRO_MESHLESS_FINITE_VOLUME
     GHOST_WRITEBACK_GAS_ADD(dMass)
+#endif
+#ifdef METALS_EXACT_PAIRWISE_EXCHANGE
+    GHOST_WRITEBACK_GAS_ADD_ARRAY(Dyield, NUM_METAL_SPECIES)
 #endif
 GHOST_WRITEBACK_BUNDLE_END(hydro_force)
 
@@ -254,7 +257,7 @@ void HydroForceSpec::ghost_writeback_begin(const neighbor_loop_args& args,
            && gizmo_gpu_offload_takes(GPU_OFFLOAD_PARTICLE_LOOP, num_ghosts))
         {
             struct particle_data *kp = P;
-#ifdef HYDRO_MESHLESS_FINITE_VOLUME
+#if defined(HYDRO_MESHLESS_FINITE_VOLUME) || defined(METALS_EXACT_PAIRWISE_EXCHANGE)
             struct gas_cell_data *kc = CellP;
 #endif
             const int nl = num_local;
@@ -264,6 +267,9 @@ void HydroForceSpec::ghost_writeback_begin(const neighbor_loop_args& args,
                     const int j = nl + g;
 #ifdef HYDRO_MESHLESS_FINITE_VOLUME
                     kc[j].dMass = 0;
+#endif
+#ifdef METALS_EXACT_PAIRWISE_EXCHANGE
+                    for(int k = 0; k < NUM_METAL_SPECIES; k++) {kc[j].Dyield[k] = 0;}
 #endif
                     kp[j].wakeup = 0;
                 });
@@ -285,6 +291,9 @@ void HydroForceSpec::ghost_writeback_begin(const neighbor_loop_args& args,
 #ifdef HYDRO_MESHLESS_FINITE_VOLUME
                 CellP[j].dMass = 0;
 #endif
+#ifdef METALS_EXACT_PAIRWISE_EXCHANGE
+                for(int k = 0; k < NUM_METAL_SPECIES; k++) {CellP[j].Dyield[k] = 0;}
+#endif
                 P[j].wakeup = 0;
             }
         }
@@ -297,8 +306,8 @@ void HydroForceSpec::ghost_writeback_begin(const neighbor_loop_args& args,
 void HydroForceSpec::ghost_writeback_end(const neighbor_loop_args& /*args*/,
                                           const NeighborLoopPlan& /*plan*/)
 {
-#ifdef HYDRO_MESHLESS_FINITE_VOLUME
-    /* MFV bundle also carries CellP[j].dMass, which can be non-zero without any wakeup. */
+#if defined(HYDRO_MESHLESS_FINITE_VOLUME) || defined(METALS_EXACT_PAIRWISE_EXCHANGE)
+    /* the bundle also carries CellP[j].dMass (MFV) or Dyield, which can be non-zero without any wakeup. */
     const int skip_local_scan = 0;
 #else
     const int skip_local_scan = (g_hf_last_call_had_wakeup == 0) ? 1 : 0;
@@ -514,7 +523,6 @@ void HydroForceSpec::apply_active_writeback(const neighbor_loop_args& /*args*/,
  * ========================================================================== */
 #if !defined(CHIMES_TURB_DIFF_IONS) \
     && !defined(GALSF_ISMDUSTCHEM_MODEL) \
-    && !defined(MHD_NON_IDEAL_EVOLVED_FLUX) \
     && !defined(CBE_INTEGRATOR_ON_GAS_MESH)
 #define HYDRO_FORCE_GPU_ACTIVE_SUPPORTED 1
 #else
@@ -754,6 +762,9 @@ int hydro_force_preloop_gpu(void)
     Kokkos::parallel_for("hf_preloop_gpu", Kokkos::RangePolicy<>(exec, 0, n_act), KOKKOS_LAMBDA(const int idx) {
         const int i = d_act[idx];
         if(kp[i].Type != 0) { return; }
+#ifdef MHD_NON_IDEAL_EVOLVED_FLUX
+        nonideal_mhd_predict_for_hydro_force(i, kp, kc);
+#endif
         kc[i].MaxSignalVel = MIN_REAL_NUMBER;
 #ifdef OUTPUT_SHOCK_MACH_NUMBER
         kc[i].ShockMachNumber = 0;
@@ -1047,7 +1058,7 @@ int hydro_force_final_gpu(void)
         }
 #endif
 
-#if defined(TURB_DIFF_METALS) || (defined(METALS) && defined(HYDRO_MESHLESS_FINITE_VOLUME))
+#if (defined(TURB_DIFF_METALS) || (defined(METALS) && defined(HYDRO_MESHLESS_FINITE_VOLUME))) && !defined(METALS_EXACT_PAIRWISE_EXCHANGE) /* exact exchange: applied once per touched cell after the loop, as on the host */
         for(int k = 0; k < NUM_METAL_SPECIES; k++) { kp[i].Metallicity[k] = DMAX(kp[i].Metallicity[k] + kc[i].Dyield[k] / kp[i].Mass, 0.01 * kp[i].Metallicity[k]); }
 #endif
 
@@ -1097,33 +1108,7 @@ int hydro_force_final_gpu(void)
         }
 #endif
 #if defined(MAGNETIC)
-        {
-            double vA_eff = Get_Gas_ion_Alfven_speed_i(i, kp, kc), vol_i = kc[i].Density * All.cf_a3inv / kp[i].Mass;
-            Vec3<double> bhat = kc[i].BPred;
-            double Bmag = bhat.norm_sq();
-            if(Bmag > 0) { Bmag = sqrt(Bmag); bhat /= Bmag; }
-            if(Bmag > 0) {
-                for(int k = 0; k < N_CR_PARTICLE_BINS; k++) {
-                    const int target_for_cr_betagamma = -1;
-                    double three_chi = return_cosmic_ray_anisotropic_closure_function_threechi(i, k, kc);
-                    double e0_cr = kc[i].CosmicRayEnergyPred[k] * vol_i, p0_cr = (GAMMA_COSMICRAY(k) - 1.) * e0_cr;
-                    double vA_k = DMIN(DMAX(vA_eff, 0.), CRFLUID_REDUCED_C_CODE(k)) * return_CRbin_nuplusminus_asymmetry(i, k, kc);
-                    double beta_fac = return_CRbin_beta_factor(target_for_cr_betagamma, k, kc);
-                    Vec3<double> gradpcr = kc[i].Gradients.CosmicRayPressure[k] * (All.cf_a3inv / All.cf_atime);
-                    double grad_P_dot_B = dot(bhat, gradpcr), F_dot_B = dot(bhat, kc[i].CosmicRayFluxPred[k]) * vol_i;
-                    if(F_dot_B < 0) { vA_k *= -1; }
-                    double gamma_0 = return_CRbin_gamma_factor(target_for_cr_betagamma, k, kc), gamma_fac = gamma_0 / (gamma_0 - 1.);
-                    if(beta_fac < 0.1) { gamma_fac = 2. / (beta_fac * beta_fac) - 0.5 - 0.125 * beta_fac * beta_fac; }
-                    double scattering_term = 0;
-                    if(kc[i].CosmicRayDiffusionCoeff[k] > 0) {
-                        scattering_term = (gamma_fac * (F_dot_B / cosmicrayfluid_rsol_corrfac(k)) - three_chi * vA_k * (gamma_fac * e0_cr + p0_cr)) * (beta_fac * beta_fac) / (3. * kc[i].CosmicRayDiffusionCoeff[k]);
-                    }
-                    Vec3<double> fcorr = bhat * (grad_P_dot_B + scattering_term) / (kc[i].Density * All.cf_a3inv);
-                    fcorr += (1. - three_chi) * (gradpcr - bhat * grad_P_dot_B) / (kc[i].Density * All.cf_a3inv);
-                    kc[i].HydroAccel += fcorr;
-                }
-            }
-        }
+        kc[i].HydroAccel += CR_gas_pressure_force_correction(i, kp, kc);
 #endif
 #if defined(CRFLUID_INJECTION_AT_SHOCKS) && (CRFLUID_INJECTION_AT_SHOCKS == 1)
         if((kc[i].DtCREgyNewInjectionFromShocks <= 0) || (kc[i].DtInternalEnergy <= 0) || (kp[i].Mass <= 0)) { kc[i].DtCREgyNewInjectionFromShocks = 0; }
@@ -1399,8 +1384,8 @@ int corridor_import_unpack_device(const int *d_slots, const char *d_buf, int n, 
  * MHD coefficients, RT kappa/flux-limiter, UV self-shielding, MaxSignalVel,
  * wakeup). Builds with exotic post-gradient writers fall back to the full
  * particle+cell refresh. */
-#if !defined(MHD_MODIFIED_GRADIENT) && !defined(TURB_DIFF_DYNAMIC) \
-    && !defined(HYDRO_SPH) && !defined(COSMIC_RAY_FLUID) \
+#if !defined(MHD_MODIFIED_GRADIENT) \
+    && !defined(HYDRO_SPH) \
     && !defined(SOLID_OWN_VELOCITY_GRADIENT) \
     && !defined(KERNEL_CRK_FACES) \
     && !(defined(RADTRANSFER) && defined(GRAIN_RDI_TESTPROBLEM_LIVE_RADIATION_INJECTION)) \
@@ -1440,6 +1425,9 @@ struct pre_hydro_force_ghost_payload {
 #ifdef TURB_DIFFUSION
     MyFloat TD_DiffCoeff;
 #endif
+#ifdef METALS_EXACT_PAIRWISE_EXCHANGE
+    int     MetalExchangeNumPairs;
+#endif
 #if defined(CONDUCTION) || defined(TURB_DIFF_ENERGY)
     MyFloat Kappa_Conduction;
 #endif
@@ -1454,6 +1442,9 @@ struct pre_hydro_force_ghost_payload {
 #endif
 #ifdef MHD_NON_IDEAL_EVOLVED_FLUX
     Vec3<MyFloat> NonIdealMHDFluxPred;
+#endif
+#ifdef COSMIC_RAY_FLUID
+    MyFloat CosmicRayDiffusionCoeff[N_CR_PARTICLE_BINS];
 #endif
 #ifdef RADTRANSFER
     MyFloat Rad_Kappa[N_RT_FREQ_BINS];
@@ -1537,6 +1528,9 @@ static void pre_hydro_force_pack_one(const struct particle_data *P_d, const stru
 #ifdef TURB_DIFFUSION
         p.TD_DiffCoeff = C_d[index].TD_DiffCoeff;
 #endif
+#ifdef METALS_EXACT_PAIRWISE_EXCHANGE
+        p.MetalExchangeNumPairs = C_d[index].MetalExchangeNumPairs;
+#endif
 #if defined(CONDUCTION) || defined(TURB_DIFF_ENERGY)
         p.Kappa_Conduction = C_d[index].Kappa_Conduction;
 #endif
@@ -1551,6 +1545,9 @@ static void pre_hydro_force_pack_one(const struct particle_data *P_d, const stru
 #endif
 #ifdef MHD_NON_IDEAL_EVOLVED_FLUX
         p.NonIdealMHDFluxPred = C_d[index].NonIdealMHDFluxPred;
+#endif
+#ifdef COSMIC_RAY_FLUID
+        for(int kcr = 0; kcr < N_CR_PARTICLE_BINS; kcr++) { p.CosmicRayDiffusionCoeff[kcr] = C_d[index].CosmicRayDiffusionCoeff[kcr]; }
 #endif
 #ifdef RADTRANSFER
         for(int kf = 0; kf < N_RT_FREQ_BINS; kf++) { p.Rad_Kappa[kf] = C_d[index].Rad_Kappa[kf]; }
@@ -1633,6 +1630,9 @@ static void pre_hydro_force_unpack_one(struct particle_data *P_d, struct gas_cel
 #ifdef TURB_DIFFUSION
     C_d[index].TD_DiffCoeff = p.TD_DiffCoeff;
 #endif
+#ifdef METALS_EXACT_PAIRWISE_EXCHANGE
+    C_d[index].MetalExchangeNumPairs = p.MetalExchangeNumPairs;
+#endif
 #if defined(CONDUCTION) || defined(TURB_DIFF_ENERGY)
     C_d[index].Kappa_Conduction = p.Kappa_Conduction;
 #endif
@@ -1647,6 +1647,9 @@ static void pre_hydro_force_unpack_one(struct particle_data *P_d, struct gas_cel
 #endif
 #ifdef MHD_NON_IDEAL_EVOLVED_FLUX
     C_d[index].NonIdealMHDFluxPred = p.NonIdealMHDFluxPred;
+#endif
+#ifdef COSMIC_RAY_FLUID
+    for(int kcr = 0; kcr < N_CR_PARTICLE_BINS; kcr++) { C_d[index].CosmicRayDiffusionCoeff[kcr] = p.CosmicRayDiffusionCoeff[kcr]; }
 #endif
 #ifdef RADTRANSFER
     for(int kf = 0; kf < N_RT_FREQ_BINS; kf++) { C_d[index].Rad_Kappa[kf] = p.Rad_Kappa[kf]; }
@@ -1788,7 +1791,11 @@ void hydro_force(void)
             pre_hydro_force_ghost_pack_device,
             pre_hydro_force_ghost_unpack_device
         };
+#ifdef METALS_EXACT_PAIRWISE_EXCHANGE
+        gizmo_hydro_corridor_refresh_ghost_values_compact("pre_hydro_force", &pre_hydro_rec); /* the pair count of an inactive neighbour changed in the gradient pass too */
+#else
         gizmo_hydro_corridor_refresh_ghost_values_compact_active_gas("pre_hydro_force", &pre_hydro_rec);
+#endif
     }
 #else
     gizmo_hydro_corridor_refresh_ghost_values("pre_hydro_force");

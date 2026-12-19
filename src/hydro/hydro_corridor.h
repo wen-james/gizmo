@@ -239,10 +239,7 @@ size_t hydro_corridor_pre_hydro_force_payload_bytes(void);
 
 #if !defined(HYDRO_SPH) && \
     !defined(HYDRO_VOLUME_CORRECTIONS) && \
-    !defined(TURB_DIFF_DYNAMIC) && \
     !defined(MHD_MODIFIED_GRADIENT) && \
-    !defined(MHD_NON_IDEAL) && \
-    !defined(MHD_NON_IDEAL_EVOLVED_FLUX) && \
     !defined(KERNEL_CRK_FACES) && \
     !defined(CBE_INTEGRATOR_ON_GAS_MESH) && \
     !defined(SOLID_OWN_VELOCITY_GRADIENT) && \
@@ -346,8 +343,27 @@ struct corridor_import_payload {
     decltype(gas_cell_data::PhiPred) PhiPred;
 #endif
 #endif
+#ifdef MHD_NON_IDEAL
+    decltype(gas_cell_data::Eta_MHD_OhmicResistivity_Coeff) Eta_MHD_OhmicResistivity_Coeff;
+    decltype(gas_cell_data::Eta_MHD_HallEffect_Coeff) Eta_MHD_HallEffect_Coeff;
+    decltype(gas_cell_data::Eta_MHD_AmbiPolarDiffusion_Coeff) Eta_MHD_AmbiPolarDiffusion_Coeff;
+#endif
+#ifdef MHD_NON_IDEAL_EVOLVED_FLUX
+    decltype(gas_cell_data::NonIdealMHDFluxPred) NonIdealMHDFluxPred;
+#endif
 #ifdef TURB_DIFFUSION
     decltype(gas_cell_data::TD_DiffCoeff) TD_DiffCoeff;
+#endif
+#ifdef TURB_DIFF_DYNAMIC
+    decltype(gas_cell_data::Norm_hat) Norm_hat;
+    decltype(gas_cell_data::Velocity_bar) Velocity_bar;
+    decltype(gas_cell_data::Velocity_hat) Velocity_hat;
+    decltype(gas_cell_data::Dynamic_numerator) Dynamic_numerator;
+    decltype(gas_cell_data::Dynamic_denominator) Dynamic_denominator;
+    decltype(gas_cell_data::FilterWidth_bar) FilterWidth_bar;
+    decltype(gas_cell_data::TD_DynDiffCoeff) TD_DynDiffCoeff;
+    decltype(gas_cell_data::MagShear_bar) MagShear_bar;
+    decltype(gas_cell_data::VelShear_bar) VelShear_bar;
 #endif
 #if defined(CONDUCTION) || defined(TURB_DIFF_ENERGY)
     decltype(gas_cell_data::Kappa_Conduction) Kappa_Conduction;
@@ -511,8 +527,27 @@ static KOKKOS_INLINE_FUNCTION void corridor_import_pack_one(
     dst.PhiPred = c.PhiPred;
 #endif
 #endif
+#ifdef MHD_NON_IDEAL
+    dst.Eta_MHD_OhmicResistivity_Coeff = c.Eta_MHD_OhmicResistivity_Coeff;
+    dst.Eta_MHD_HallEffect_Coeff = c.Eta_MHD_HallEffect_Coeff;
+    dst.Eta_MHD_AmbiPolarDiffusion_Coeff = c.Eta_MHD_AmbiPolarDiffusion_Coeff;
+#endif
+#ifdef MHD_NON_IDEAL_EVOLVED_FLUX
+    dst.NonIdealMHDFluxPred = c.NonIdealMHDFluxPred;
+#endif
 #ifdef TURB_DIFFUSION
     dst.TD_DiffCoeff = c.TD_DiffCoeff;
+#endif
+#ifdef TURB_DIFF_DYNAMIC
+    dst.Norm_hat            = c.Norm_hat;
+    dst.Velocity_bar        = c.Velocity_bar;
+    dst.Velocity_hat        = c.Velocity_hat;
+    dst.Dynamic_numerator   = c.Dynamic_numerator;
+    dst.Dynamic_denominator = c.Dynamic_denominator;
+    dst.FilterWidth_bar     = c.FilterWidth_bar;
+    dst.TD_DynDiffCoeff     = c.TD_DynDiffCoeff;
+    dst.MagShear_bar        = c.MagShear_bar;
+    dst.VelShear_bar        = c.VelShear_bar;
 #endif
 #if defined(CONDUCTION) || defined(TURB_DIFF_ENERGY)
     dst.Kappa_Conduction = c.Kappa_Conduction;
@@ -676,8 +711,27 @@ static KOKKOS_INLINE_FUNCTION void corridor_import_unpack_one(
     c.PhiPred = src.PhiPred;
 #endif
 #endif
+#ifdef MHD_NON_IDEAL
+    c.Eta_MHD_OhmicResistivity_Coeff = src.Eta_MHD_OhmicResistivity_Coeff;
+    c.Eta_MHD_HallEffect_Coeff = src.Eta_MHD_HallEffect_Coeff;
+    c.Eta_MHD_AmbiPolarDiffusion_Coeff = src.Eta_MHD_AmbiPolarDiffusion_Coeff;
+#endif
+#ifdef MHD_NON_IDEAL_EVOLVED_FLUX
+    c.NonIdealMHDFluxPred = src.NonIdealMHDFluxPred;
+#endif
 #ifdef TURB_DIFFUSION
     c.TD_DiffCoeff = src.TD_DiffCoeff;
+#endif
+#ifdef TURB_DIFF_DYNAMIC
+    c.Norm_hat            = src.Norm_hat;
+    c.Velocity_bar        = src.Velocity_bar;
+    c.Velocity_hat        = src.Velocity_hat;
+    c.Dynamic_numerator   = src.Dynamic_numerator;
+    c.Dynamic_denominator = src.Dynamic_denominator;
+    c.FilterWidth_bar     = src.FilterWidth_bar;
+    c.TD_DynDiffCoeff     = src.TD_DynDiffCoeff;
+    c.MagShear_bar        = src.MagShear_bar;
+    c.VelShear_bar        = src.VelShear_bar;
 #endif
 #if defined(CONDUCTION) || defined(TURB_DIFF_ENERGY)
     c.Kappa_Conduction = src.Kappa_Conduction;

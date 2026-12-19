@@ -55,20 +55,65 @@ struct HostWalkShadowParticle {
     double KernelRadius;
     integertime Ti_current;
     MyFloat AgsZeta;
+#if defined(COMPUTE_JERK_IN_GRAVTREE) || defined(SINK_DYNFRICTION_FROMTREE)
+    MyFloat Vel[3];
+#endif
     int16_t Type;
     uint16_t Flags;
 #ifdef AGS_KERNELRADIUS_CALCULATION_IS_ACTIVE
     double AgsKernelRadius;  /* Mode B radius policies can read this independently of Softening. */
 #endif
 };
-static_assert(sizeof(HostWalkShadowParticle) <= 96, "Host walk shadow must remain compact");
+static_assert(sizeof(HostWalkShadowParticle) <= 96
+#if defined(COMPUTE_JERK_IN_GRAVTREE) || defined(SINK_DYNFRICTION_FROMTREE)
+              + 3 * sizeof(MyFloat)
+#endif
+              , "Host walk shadow must remain compact");
+
+#if defined(COMPUTE_JERK_IN_GRAVTREE) || defined(SINK_DYNFRICTION_FROMTREE)
+/* The stored velocity is the whole position step only in these configurations. */
+inline bool host_walk_shadow_has_straight_drift(const HostWalkShadowParticle &p)
+{
+#if defined(FREEZE_HYDRO) || defined(USE_TIMESTEP_DILATION_FOR_ZOOMS) || \
+    defined(DILATION_FOR_STELLAR_KINEMATICS_ONLY) || defined(STELLAR_DILATION_LOCAL_FRAME) || \
+    defined(BOX_BND_PARTICLES) || BOX_DEFINED_SPECIAL_XYZ_BOUNDARY_CONDITIONS_ARE_ACTIVE || \
+    defined(GENERAL_RELATIVITY)
+    (void)p;
+    return false;
+#else
+    if(p.Flags & HOST_WALK_SHADOW_FLAG_GRAV_FALLBACK) {return false;}
+#ifdef HYDRO_MESHLESS_FINITE_VOLUME
+    if(p.Type == 0) {return false;}
+#endif
+#ifdef SINGLE_STAR_TIMESTEPPING
+    if(p.Type == 5) {return false;}
+#endif
+    return true;
+#endif
+}
+
+inline Vec3<double> host_walk_shadow_drift_position(const HostWalkShadowParticle &p, double dt)
+{
+    Vec3<double> pos{p.Pos[0], p.Pos[1], p.Pos[2]};
+    pos += Vec3<double>{p.Vel[0], p.Vel[1], p.Vel[2]} * dt;
+    for(int k = NUMDIMS; k < 3; k++) {pos[k] = 0;}
+    return pos;
+}
+#endif
 
 const HostWalkShadowParticle *host_walk_shadow_ptr(int *n_out);
+/* Scatter can leave Mass/Vel stale until writeback. Geometry and the drift clock stay current. */
+const HostWalkShadowParticle *host_walk_shadow_geometry_ptr(int *n_out);
+/* Compacts and sorts the caller's scratch list of move destinations. */
+void host_walk_shadow_update_after_rearrange(int *touched, int n_touched, int new_n_local);
+void host_walk_shadow_validate_count(int expected_n_local);
 HostWalkShadowParticle *host_walk_shadow_writable_ptr(int *n_out);
 int host_walk_shadow_is_populated(void);
 void host_walk_shadow_rebuild_all(void);
 void host_walk_shadow_ensure_built(void);
 void host_walk_shadow_update_device_indices(const int *idx, int n);
+/* At a quiescent layout change, new_n_local includes the entire initialized tail. */
+void host_walk_shadow_update_or_grow_indices(const int *idx, int n, int new_n_local);
 
 inline double host_walk_shadow_symmetric_radius(const HostWalkShadowParticle &p,
                                                  mode_b_radius_policy_t policy)
@@ -159,6 +204,14 @@ struct ModeBTopleafMap {
  * Call outside parallel regions; the reference is valid until the next tree build. */
 const ModeBTopleafMap &mode_b_topleaf_map_current(void);
 
+/* Build a compact, remote-only pre-order top-level tree for GPU boundary-query pre-filtering
+ * in gizmo_gpu_build_queries_from_active(). Uses the exact same predicted node bounds as
+ * mode_b_walk_and_export(), pruning pure-local subtrees. Returns >0 node count when valid,
+ * or -1 when unavailable/disabled/empty (caller skips filter). */
+int mode_b_build_remote_top_filter(int search_mode, unsigned int supply_mask, double j_reach_scale,
+                                   std::vector<struct GxTopFilterNode> &out,
+                                   double *srm_root_half_out = nullptr);
+
 /* Compact read-only host-DRAM mirror of local tree nodes, Nextnode[], and Father[] for
  * Mode-B host tree walks and host hmaxupdate when GPU_TREE_NODE_ARRAYS_PLACEMENT == 2 places
  * canonical Nodes[]/Extnodes[] in device HBM. Zero mirror allocation on CPU-only or
@@ -233,8 +286,8 @@ int mode_b_host_tree_mutable_view_if_ready(ModeBHostTreeMutableView *out);
 void mode_b_host_tree_invalidate(bool invalidate_particles = true);
 void mode_b_host_tree_free(void);
 void mode_b_host_tree_sync_node(int no);
-void mode_b_host_tree_sync_nodes(const int *nodes, int n);
-void mode_b_host_tree_sync_nodes_from_device(const int *node_list_dev, int n, const int *node_list_host = nullptr);
+void mode_b_host_tree_sync_nodes(const int *nodes, int n, bool include_grav = true);
+void mode_b_host_tree_sync_nodes_from_device(const int *node_list_dev, int n, const int *node_list_host = nullptr, bool include_grav = true);
 void mode_b_host_tree_refresh_nodes_from_device(void);
 void mode_b_host_tree_swap_father(int a, int b);
 void mode_b_host_tree_on_insert(int iparent, int ichild, int next_after_parent,

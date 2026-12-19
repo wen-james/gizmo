@@ -49,8 +49,12 @@
  * ========================================================================== */
 
 double SinkSwkSpec::search_radius(const neighbor_loop_args& args,
-                                   int /*active_slot*/, int i)
+                                   int active_slot, int i)
 {
+    const Aux *aux = nlr_aux<SinkSwkSpec>(args);
+    if(aux && aux->host_locals && active_slot >= 0 && active_slot < args.num_active) {
+        return (double)aux->host_locals[active_slot].KernelRadius;
+    }
     return (double)args.P[i].KernelRadius;
 }
 
@@ -364,11 +368,11 @@ static void apply_fn(void *vctx, const void *in_delta)
     int idx = d->home_index;
     P[idx].Mass += d->dMass;
     if(P[idx].Mass < 0 || P[idx].Mass != P[idx].Mass) P[idx].Mass = 0;
-    host_walk_shadow_update_particle(idx);
     for(int k = 0; k < 3; k++) {
         P[idx].Vel[k] += d->dVel[k];
         P[idx].dp[k]  += d->ddp[k];
     }
+    host_walk_shadow_update_particle(idx);
     P[idx].Sink_Mass += d->dSink_Mass;
     if(P[idx].Sink_Mass < 0 || P[idx].Sink_Mass != P[idx].Sink_Mass) P[idx].Sink_Mass = 0;
     P[idx].Sink_Mdot += d->dSink_Mdot;
